@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+npm-debug.log*
+
+# OS
+.DS_Store
+
+# Misc
+*.log
+
+# Validation datasets (raw third-party CSVs + generated per-run results)
+backend/validation/data/
