@@ -7,7 +7,9 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
-from db.models import Conflict, Event, NegotiationTurn, Resolution, Scenario, Session, User
+from db.models import Conflict, Event, NegotiationTurn, Resolution, Scenario, ScenarioApproval, Session, User
+from agents.plan_policy import validate_vehicle_override
+from agents.policy import evaluate_conflict
 from db.session import async_session
 
 PENDING_NEGOTIATION = "pending_negotiation"
@@ -417,25 +419,60 @@ async def set_scenario_status(scenario_id: uuid.UUID, status: str) -> None:
             await session.commit()
 
 
-async def try_begin_resume(scenario_id: uuid.UUID) -> bool:
-    """Atomically flip awaiting_approval -> running as the resume trigger.
+async def decide_scenario(scenario_id, user, decision: str, reason: str | None, changes: list[dict] | None):
+    """Commit the decision, audit record and state transition atomically.
 
-    Returns True only for the caller that wins the transition, so concurrent
-    idempotent approve/override calls cannot spawn the briefing phase twice.
+    The scenario row lock serializes this with other decisions and conflict
+    reviews. A rejected plan is terminal; it never starts a briefing.
     """
-    from sqlalchemy import update
-
+    if decision not in ("approved", "rejected", "overridden"):
+        raise ValueError("invalid decision")
+    reason = (reason or "").strip()
+    if decision in ("rejected", "overridden") and not reason:
+        raise ValueError("a reason is required")
     async with async_session() as session:
-        result = await session.execute(
-            update(Scenario)
-            .where(
-                Scenario.id == scenario_id,
-                Scenario.status == AWAITING_APPROVAL,
-            )
-            .values(status="running")
-        )
+        scenario = (await session.execute(select(Scenario).where(Scenario.id == scenario_id).with_for_update())).scalar_one_or_none()
+        if scenario is None:
+            return None
+        if scenario.status != AWAITING_APPROVAL:
+            raise ValueError("scenario is not awaiting approval or has already been decided")
+        existing = (await session.execute(select(ScenarioApproval).where(ScenarioApproval.scenario_id == scenario.id))).scalar_one_or_none()
+        if existing:
+            raise ValueError("scenario has already been decided")
+        conflicts = (await session.execute(select(Conflict).where(Conflict.scenario_id == scenario.id))).scalars().all()
+        if decision != "rejected" and any(c.status not in RESOLVED_STATUSES for c in conflicts):
+            raise ValueError("all conflict proposals must be reviewed first")
+        original = scenario.logistics_plan or {"allocations": []}
+        updated = None
+        if decision == "overridden":
+            updated = validate_vehicle_override(original, changes or [])
+            scenario.logistics_plan = updated
+        now = datetime.now(timezone.utc)
+        details = {"changes": changes, "original_plan": original, "approved_plan": updated} if updated is not None else None
+        row = ScenarioApproval(scenario_id=scenario.id, approver_id=user.id, approver_name=user.display_name,
+                               decision=decision, reason=reason or None, override_details=details, decided_at=now)
+        session.add(row)
+        scenario.status = "rejected" if decision == "rejected" else "briefing_pending"
+        data = {"decision": decision, "approver_id": str(user.id), "approver_name": user.display_name,
+                "decided_at": now.isoformat(), "reason": reason or None, "override_details": details}
+        session.add(Event(scenario_id=scenario.id, type="scenario_" + decision, agent="human_approver",
+                          message=f"Scenario {decision} by {user.display_name}", data=data))
         await session.commit()
-        return result.rowcount > 0
+        return data
+
+
+async def claim_approved_briefing(scenario_id) -> bool:
+    """Claim a committed, approved plan once; fail closed without its decision."""
+    async with async_session() as session:
+        scenario = (await session.execute(select(Scenario).where(Scenario.id == scenario_id).with_for_update())).scalar_one_or_none()
+        if not scenario or scenario.status != "briefing_pending":
+            return False
+        approval = (await session.execute(select(ScenarioApproval).where(ScenarioApproval.scenario_id == scenario.id))).scalar_one_or_none()
+        if approval is None or approval.decision not in ("approved", "overridden"):
+            return False
+        scenario.status = "briefing_running"
+        await session.commit()
+        return True
 
 
 async def get_final_resolutions(scenario_id: uuid.UUID) -> dict[str, dict]:
@@ -529,15 +566,24 @@ async def resolve_conflict(
         status = OVERRIDDEN
 
     async with async_session() as session:
-        scenario = await session.get(Scenario, scenario_id)
+        scenario = (await session.execute(select(Scenario).where(Scenario.id == scenario_id).with_for_update())).scalar_one_or_none()
         if scenario is None:
             return None
+        if scenario.status != AWAITING_APPROVAL:
+            raise ValueError("scenario is not awaiting approval")
         conflict, resolution = await _conflict_and_resolution(session, scenario_id, conflict_ref)
         if conflict is None:
             return None
 
         if conflict.status == status:
-            pass  # idempotent re-apply
+            all_conflicts = (await session.execute(select(Conflict).where(Conflict.scenario_id == scenario_id))).scalars().all()
+            return {"conflict_id": conflict_ref, "key": conflict.key, "status": conflict.status,
+                    "decision": resolution.decision, "justification": resolution.justification,
+                    "winning_side": resolution.winning_side, "approved_by": resolution.approved_by,
+                    "approved_at": resolution.approved_at.isoformat() if resolution.approved_at else None,
+                    "override_reason": resolution.override_reason,
+                    "all_resolved": all(c.status in RESOLVED_STATUSES for c in all_conflicts),
+                    "already_reviewed": True}
         elif conflict.status in (APPROVED, OVERRIDDEN):
             raise ValueError(
                 f"conflict already {conflict.status}; cannot switch to {status}"
@@ -546,6 +592,11 @@ async def resolve_conflict(
             raise ValueError(
                 f"conflict in state {conflict.status!r} cannot be {status}"
             )
+
+        if status == APPROVED and resolution is not None:
+            policy = evaluate_conflict({"resource": conflict.resource, "claim_a": conflict.claim_a, "claim_b": conflict.claim_b}, scenario.logistics_plan)
+            if policy["winning_side"] is not None and resolution.winning_side != policy["winning_side"]:
+                raise ValueError("proposal disagrees with deterministic policy; an explicit human override with reason is required")
 
         now = datetime.now(timezone.utc)
         if resolution is None:
@@ -696,6 +747,8 @@ async def replay_scenario(id_ref: str) -> dict | None:
             )
         ).scalars().all()
 
+        approvals = (await session.execute(select(ScenarioApproval).where(ScenarioApproval.scenario_id == scenario.id).order_by(ScenarioApproval.decided_at))).scalars().all()
+
         conflict_payload = []
         for conflict in conflicts:
             turns = (
@@ -762,6 +815,7 @@ async def replay_scenario(id_ref: str) -> dict | None:
             "logistics_plan": scenario.logistics_plan,
             "briefing": scenario.briefing,
         },
+        "approval_history": [{"decision": a.decision, "approver_id": str(a.approver_id), "approver_name": a.approver_name, "decided_at": a.decided_at.isoformat(), "reason": a.reason, "override_details": a.override_details} for a in approvals],
         "events": [
             {
                 "id": event.id,

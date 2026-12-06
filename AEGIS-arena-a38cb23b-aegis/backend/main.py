@@ -8,7 +8,8 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, Field
+from typing import Literal
 
 import auth
 from agents.pipeline import build_debate_graph, build_briefing_graph
@@ -40,7 +41,8 @@ from db.repo import (
     replay_scenario,
     resolve_conflict,
     set_scenario_status,
-    try_begin_resume,
+    decide_scenario,
+    claim_approved_briefing,
 )
 from db.session import async_session
 from schemas import ScenarioState
@@ -105,6 +107,27 @@ class OverrideRequest(BaseModel):
 
     override_reason: str
     override_decision: str
+
+
+class VehicleAllocation(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    zone_id: str
+    ambulances: int = Field(ge=0)
+    water_tankers: int = Field(ge=0)
+
+
+class ScenarioDecisionRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    decision: Literal["approved", "rejected", "overridden"]
+    reason: str | None = None
+    allocations: list[VehicleAllocation] | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def reason_length(cls, value):
+        if value is not None and len(value) > 4000:
+            raise ValueError("reason is too long")
+        return value
 
 
 class RegisterRequest(BaseModel):
@@ -386,33 +409,18 @@ async def _run_debate(
         )
         return
 
-    # Debate phase complete — decide next step.
-    async def _load_has_conflicts() -> bool:
-        async with async_session() as session:
-            conflicts = (
-                await session.execute(
-                    select(Conflict).where(Conflict.scenario_id == scenario_uuid)
-                )
-            ).scalars().all()
-            return len(conflicts) > 0
-
+    # Every scenario parks here, including plans with no resource conflicts.
     try:
-        has_conflicts = await call_with_retry(_load_has_conflicts)
+        await call_with_retry(lambda: set_scenario_status(scenario_uuid, AWAITING_APPROVAL))
+        event = {"type": "scenario_approval_needed", "agent": "human_approver",
+                 "message": "Analysis complete. Review the plan and resolve any conflicts before approving.",
+                 "data": {}, "timestamp": _now()}
+        await append_event(scenario_uuid, event)
+        await queue.put(event)
     except Exception as exc:
-        await _fail_scenario(
-            scenario_uuid, client_id, queue,
-            f"conflict re-check failed after retries: {type(exc).__name__}: {exc}",
-        )
+        await _fail_scenario(scenario_uuid, client_id, queue, f"approval gate failed: {exc}")
         return
-
-    if not has_conflicts:
-        await _run_briefing(scenario_uuid, client_id, queue)
-        return
-
-    await call_with_retry(lambda: set_scenario_status(scenario_uuid, AWAITING_APPROVAL))
-    task = asyncio.create_task(
-        _approval_timer(client_id, scenario_uuid, queue)
-    )
+    task = asyncio.create_task(_approval_timer(client_id, scenario_uuid, queue))
     approval_timers[client_id] = task
 
 
@@ -444,6 +452,8 @@ async def _run_briefing(
     scenario_uuid: str, client_id: str, queue: asyncio.Queue
 ) -> None:
     """Phase 2 — all conflicts approved/overridden, briefing produced, done."""
+    if not await claim_approved_briefing(scenario_uuid):
+        return
     approval_timers.pop(client_id, None)
     graph = build_briefing_graph()
 
@@ -563,6 +573,44 @@ async def scenario_detail(scenario_id: str):
     return replay
 
 
+@app.post("/scenarios/{scenario_id}/decision")
+async def scenario_decision(scenario_id: str, body: ScenarioDecisionRequest, user=Depends(auth.require_approver)):
+    scenario = await repo_get_scenario(scenario_id)
+    if scenario is None:
+        raise HTTPException(status_code=404, detail="scenario not found")
+    if body.decision != "overridden" and body.allocations is not None:
+        raise HTTPException(status_code=422, detail="allocations are only accepted for overrides")
+    try:
+        result = await decide_scenario(scenario.id, user, body.decision, body.reason,
+                                       [a.model_dump() for a in body.allocations] if body.allocations is not None else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if result is None:
+        raise HTTPException(status_code=404, detail="scenario not found")
+    event = {"type": "scenario_" + body.decision, "agent": "human_approver",
+             "message": f"Scenario {body.decision} by {user.display_name}", "data": result, "timestamp": result["decided_at"]}
+    queue = await _push_to_queue(scenario, event)
+    timer = approval_timers.pop(scenario.client_id, None)
+    if timer:
+        timer.cancel()
+    if body.decision != "rejected":
+        asyncio.create_task(_run_briefing(str(scenario.id), scenario.client_id, queue))
+    return result
+
+
+@app.post("/scenarios/{scenario_id}/resume")
+async def resume_approved_scenario(scenario_id: str, user=Depends(auth.require_approver)):
+    """Retry a committed decision whose briefing has not yet been claimed."""
+    scenario = await repo_get_scenario(scenario_id)
+    if scenario is None:
+        raise HTTPException(status_code=404, detail="scenario not found")
+    if scenario.status != "briefing_pending":
+        raise HTTPException(status_code=409, detail="scenario is not pending briefing")
+    queue = event_queues.setdefault(scenario.client_id, asyncio.Queue())
+    asyncio.create_task(_run_briefing(str(scenario.id), scenario.client_id, queue))
+    return {"status": "briefing_pending"}
+
+
 @app.post("/scenarios/{scenario_id}/conflicts/{conflict_id}/approve")
 async def approve_conflict(
     scenario_id: str,
@@ -585,6 +633,8 @@ async def approve_conflict(
     if result is None:
         return JSONResponse(status_code=404, content={"detail": "conflict not found"})
 
+    if result.get("already_reviewed"):
+        return result
     approval_event = {
         "type": "resolution_approved",
         "agent": "negotiator",
@@ -625,6 +675,8 @@ async def override_conflict(
     if result is None:
         return JSONResponse(status_code=404, content={"detail": "conflict not found"})
 
+    if result.get("already_reviewed"):
+        return result
     approval_event = {
         "type": "resolution_overridden",
         "agent": "negotiator",
@@ -659,18 +711,9 @@ async def _maybe_resume(scenario, result: dict, queue_events: list[dict]) -> Non
     for event in queue_events:
         queue = await _push_to_queue(scenario, event)
 
-    if not result["all_resolved"]:
-        return
-
-    if not await try_begin_resume(scenario.id):
-        return  # another request already resumed
-
-    approval_timers.pop(scenario.client_id, None)
-    queue = queue or event_queues.get(scenario.client_id)
-    if queue is None:
-        queue = asyncio.Queue()
-        event_queues[scenario.client_id] = queue
-    asyncio.create_task(_run_briefing(str(scenario.id), scenario.client_id, queue))
+    # Conflict reviews do not authorize the entire plan. The separate
+    # scenario-level decision is the only trigger for the briefing phase.
+    return
 
 
 # ---- WebSocket feed ----------------------------------------------------------
@@ -684,7 +727,7 @@ def _is_terminal(event: dict) -> bool:
     "negotiator") closes a fatally-failed one. Both prevent the websocket
     from hanging silently on a queue that will produce nothing more.
     """
-    if event.get("type") == "scenario_complete":
+    if event.get("type") in ("scenario_complete", "scenario_rejected"):
         return True
     return event.get("type") == "error" and event.get("agent") == "pipeline"
 
@@ -715,7 +758,7 @@ async def ws_feed(websocket: WebSocket, scenario_id: str):
         sent_complete = False
         for event in replay["events"]:
             await websocket.send_json(event)
-            if event.get("type") == "scenario_complete":
+            if event.get("type") in ("scenario_complete", "scenario_rejected"):
                 sent_complete = True
         # Only append a synthetic terminator for scenarios that are truly
         # done.  A scenario sitting in ``awaiting_approval`` should stay

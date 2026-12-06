@@ -215,16 +215,16 @@ meaningful only *relative to each other*, not in absolute river terms.
 The pipeline is deliberately split so that the human gate is structural, not
 advisory:
 
-- Every conflict emits an `approval_needed` event. The debate graph **ends** at
-  the negotiator node — the briefing graph is a separate phase that only runs
-  after human approval.
+- Every conflict emits an `approval_needed` event. The analysis graph ends at
+  the negotiator. Every scenario, including those without conflicts, then awaits
+  a separate authorized scenario-level decision before the briefing graph runs.
+  Rejection ends the scenario without briefing.
 - There is **no auto-approval path anywhere in the codebase**. The only
   resolution events (`resolution_approved`, `resolution_overridden`) are produced
   by human-initiated HTTP calls.
 - The approval watchdog (default 15 minutes) emits a non-terminal
-  `approval_timeout` event when a human is slow — it explicitly does **not**
-  resolve, approve, escalate, or act. A conflict can sit unresolved indefinitely;
-  AEGIS will nag, but it will not decide for you.
+  `approval_timeout` for stale conflicts, but not for a conflict-free scenario.
+  It never resolves or approves a plan; pending scenarios can wait indefinitely.
 - When the LLM is unavailable, a conflict is parked with `winning_side: null`
   ("escalate to human coordinator") rather than defaulted to a side.
 
@@ -338,6 +338,13 @@ These are modes that were actually observed or found in testing, not hypothetica
   without raising could keep a negotiation turn running indefinitely. The retry
   logic only triggers on exceptions, not on silence. A future change should add
   an idle timeout on `generate_stream`.
+- **Briefing recovery is incomplete.** An approved but unclaimed
+  `briefing_pending` scenario can be resumed, but a worker crash after claiming
+  `briefing_running` currently requires operator investigation; there is no
+  automatic lease or retry.
+- **Overrides have limited validation.** Vehicle count overrides are checked
+  against inventory, but the policy does not certify shelter capacity, routes,
+  forecast accuracy or the quality of free-text conflict overrides.
 - **Approval watchdog is in-memory only.** A backend restart while a scenario is
   `awaiting_approval` loses the 15-minute timer. The timeout event is then only
   materialized lazily on the next replay read. No server-side hang, but a client

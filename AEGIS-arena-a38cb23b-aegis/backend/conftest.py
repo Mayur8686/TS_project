@@ -13,6 +13,7 @@ import asyncio
 import os
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -24,7 +25,7 @@ import pytest
 from testutils import unique_sid
 
 BACKEND = Path(__file__).resolve().parent
-VENV_PY = str(BACKEND / ".venv" / "bin" / "python")
+VENV_PY = sys.executable
 
 POSTGRES_ADMIN_URL = os.getenv("TEST_PG_ADMIN_URL", "postgresql://aegis:aegis@localhost:5432/postgres")
 DB_NAME = f"aegis_pytest_{os.getpid()}"

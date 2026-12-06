@@ -176,8 +176,14 @@ def approve_all(base_url: str, scenario_id: str, *, headers: dict | None = None)
             headers=headers,
             email="approver@aegis.test",
         )
+        if r.status_code == 409 and "policy" in r.text:
+            r = post(base_url, f"/scenarios/{scenario_id}/conflicts/{key}/override",
+                     {"override_reason": "Human reviewed policy in test", "override_decision": "Escalate to coordinator"},
+                     headers=headers, email="approver@aegis.test")
         assert r.status_code == 200, r.text
         responses.append(r.json())
+    result = post(base_url, f"/scenarios/{scenario_id}/decision", {"decision": "approved"}, headers=headers, email="approver@aegis.test")
+    assert result.status_code == 200, result.text
     return responses
 
 
