@@ -98,6 +98,9 @@ def test_approval_contract_4xx_and_idempotent(server_stub):
     r = post(base, f"/scenarios/{scenario_id}/conflicts/{c3}/approve", {})
     ok_(r, 200)
     assert r.json()["all_resolved"] is True
+    # Conflict review alone is no longer authorization to brief.
+    assert get(base, f"/scenarios/{scenario_id}").json()["scenario"]["status"] == "awaiting_approval"
+    ok_(post(base, f"/scenarios/{scenario_id}/decision", {"decision": "approved"}), 200)
 
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:

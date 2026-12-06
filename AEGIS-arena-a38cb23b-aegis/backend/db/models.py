@@ -85,6 +85,20 @@ class Scenario(Base):
     )
 
 
+class ScenarioApproval(Base):
+    """One final, auditable scenario-level human decision."""
+    __tablename__ = "scenario_approvals"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    scenario_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("scenarios.id", ondelete="CASCADE"), nullable=False, unique=True)
+    approver_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    approver_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    override_details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (CheckConstraint("decision IN ('approved','rejected','overridden')", name="ck_scenario_approval_decision"),)
+
+
 class Conflict(Base):
     __tablename__ = "conflicts"
 

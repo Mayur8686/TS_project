@@ -5,26 +5,10 @@ import { motion } from "framer-motion";
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 const STEPS = [
-  {
-    number: "01",
-    label: "Predict",
-    description: "Score every zone against rainfall, river levels, and terrain within hours, not days.",
-  },
-  {
-    number: "02",
-    label: "Allocate",
-    description: "Route people, shelters, ambulances, and water tankers against the highest-risk demand.",
-  },
-  {
-    number: "03",
-    label: "Negotiate",
-    description: "Let opposing priorities argue it out — then lock a defensible resolution.",
-  },
-  {
-    number: "04",
-    label: "Brief",
-    description: "Hand the operator a 30-second briefing they can act on immediately.",
-  },
+  { number: "01", label: "Sense & predict", description: "Collect available weather and river data, then score flood risk with deterministic rules." },
+  { number: "02", label: "Plan & simulate", description: "Propose resource allocations and render a risk visualization." },
+  { number: "03", label: "Negotiate & check", description: "Resolve resource conflicts as proposals and compare them with independent policy rules." },
+  { number: "04", label: "Review & brief", description: "An authorized human reviews every plan, including conflict-free scenarios, before the final briefing." },
 ];
 
 export default function HowItWorks() {
@@ -41,9 +25,9 @@ export default function HowItWorks() {
             HOW IT WORKS
           </p>
           <h2 className="max-w-4xl font-display text-4xl font-extrabold tracking-tight md:text-6xl">
-            Four moves.
+            Two phases.
             <br />
-            <span className="text-muted">Zero noise.</span>
+            <span className="text-muted">Human decisions in the loop.</span>
           </h2>
         </motion.div>
 

@@ -222,6 +222,7 @@ async def negotiator_node(state: ScenarioState) -> dict:
 
         resolution = {
             **arbiter_resolution,
+            "conflict_id": conflict["id"],
             "arbiter_decision": dict(arbiter_resolution),
             "policy_recommendation": policy_rec,
             "agree": agree,
@@ -310,23 +311,8 @@ async def briefing_node(state: ScenarioState) -> dict:
 
 
 def build_graph():
-    graph = StateGraph(ScenarioState)
-    graph.add_node("sensing", sensing_node)
-    graph.add_node("prediction", prediction_node)
-    graph.add_node("logistics", logistics_node)
-    graph.add_node("simulation", simulation_node)
-    graph.add_node("negotiator", negotiator_node)
-    graph.add_node("briefing", briefing_node)
-
-    graph.add_edge(START, "sensing")
-    graph.add_edge("sensing", "prediction")
-    graph.add_edge("prediction", "logistics")
-    graph.add_edge("prediction", "simulation")
-    graph.add_edge("logistics", "negotiator")
-    graph.add_edge("simulation", "negotiator")
-    graph.add_edge("negotiator", "briefing")
-    graph.add_edge("briefing", END)
-    return graph.compile()
+    """Compatibility alias for analysis only; briefing requires the API gate."""
+    return build_debate_graph()
 
 
 def build_debate_graph():
@@ -346,8 +332,7 @@ def build_debate_graph():
     graph.add_edge(START, "sensing")
     graph.add_edge("sensing", "prediction")
     graph.add_edge("prediction", "logistics")
-    graph.add_edge("prediction", "simulation")
-    graph.add_edge("logistics", "negotiator")
+    graph.add_edge("logistics", "simulation")
     graph.add_edge("simulation", "negotiator")
     graph.add_edge("negotiator", END)
     return graph.compile()

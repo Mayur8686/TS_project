@@ -11,8 +11,8 @@
 [![Status](https://img.shields.io/badge/Status-Active%20Development-0EA5E9?style=for-the-badge)]()
 [![License](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](#license)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-0EA5E9?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Node](https://img.shields.io/badge/Node-18%2B-F59E0B?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![Human in the Loop](https://img.shields.io/badge/Human%20Approval-Mandatory-22C55E?style=for-the-badge)](#design-principles)
+[![Node](https://img.shields.io/badge/Node-20.9%2B-F59E0B?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Human in the Loop](https://img.shields.io/badge/Human%20Approval-Required-22C55E?style=for-the-badge)](#design-principles)
 
 <img src="https://img.shields.io/github/stars/phadtareshivansh/AEGIS?style=social" />
 <img src="https://img.shields.io/github/forks/phadtareshivansh/AEGIS?style=social" />
@@ -28,7 +28,7 @@
 
 <br/>
 
-> **AEGIS** is a multi-agent decision-support system for disaster response. It predicts hazard spread, proposes resource allocations, surfaces conflicts through transparent AI-to-AI negotiation, and routes every decision through a documented policy check and a **mandatory human approval gate** before it becomes final. Nothing in AEGIS acts on the world — it proposes, explains its reasoning, and waits.
+> **AEGIS** is a multi-agent decision-support system for disaster response. It predicts hazard spread, proposes resource allocations, surfaces conflicts through transparent AI-to-AI negotiation, checks conflict proposals against deterministic policy, and requires an **authorized human decision on every scenario** before briefing. Nothing in AEGIS acts on the world — it provides decision support.
 
 <br/>
 
@@ -91,7 +91,7 @@ what.
 
 ## 🧠 What It Actually Does
 
-Given live or historical hazard data for a location, AEGIS runs a five-stage pipeline:
+AEGIS runs analysis and planning first, then reporting. Every scenario waits for an authorized scenario-level decision. Conflicts must be individually reviewed before a plan can be approved or overridden.
 
 <table>
 <tr>
@@ -122,7 +122,7 @@ A structured LLM debate (evacuation vs. logistics) proposes a resolution, checke
 <td width="20%" align="center" valign="top">
 
 ### 05 — Wait
-A human operator approves or overrides every conflict before a final briefing is ever produced.
+An authorized human reviews every conflict, then approves or overrides the plan before briefing. Rejection stops the scenario.
 
 </td>
 </tr>
@@ -136,25 +136,37 @@ Every step streams live to a command-center interface and is permanently recorde
 
 ```mermaid
 flowchart TD
-    A[Sensing Agent] -->|rainfall + river telemetry| B[Prediction Agent]
-    B -->|zone risk scores| C[Logistics Agent]
-    B -->|zone risk scores| D[Simulation Agent<br/><i>stretch: visual overlay</i>]
-    C -->|resource plan + detected conflicts| E[Negotiator Agent]
-    E -->|LLM debate + arbiter decision| F[Policy Check]
-    F -->|decision + policy_recommendation| G{Human Approval Gate}
-    G -->|approved| H[Briefing Agent]
-    G -->|overridden| H
-    D -.-> H
-    H --> I[Final Action Plan]
-
-    G -.->|audit trail| J[(Postgres)]
-    E -.->|every turn + resolution| J
-    A -.->|every event| J
-
-    style G fill:#F59E0B,color:#000
-    style E fill:#0EA5E9,color:#fff
-    style J fill:#1E293B,color:#fff
+    Operator[Emergency operator] --> UI[Next.js / React dashboard]
+    UI <--> API[FastAPI backend with authentication and RBAC]
+    API --> Graph[LangGraph orchestrator]
+    Weather[Open-Meteo weather] --> Sense
+    River[GloFAS river discharge] --> Sense
+    Demo[Demo / historical scenario data] --> Sense
+    subgraph Phase1[Phase 1: emergency analysis and planning]
+      Sense[Sensing] --> Predict[Prediction: deterministic flood scoring]
+      Predict --> Logistics[Logistics: resource plan]
+      Logistics --> Simulation[Simulation / risk visualization]
+      Simulation --> Negotiation[Negotiation: conflict proposals]
+      Negotiation --> Policy[Deterministic policy check per conflict]
+    end
+    Graph --> Sense
+    Policy --> Gate{Conflicts?}
+    Gate -->|Yes| Approval[Human approval or override of each conflict]
+    Gate -->|No| ScenarioApproval{Scenario decision}
+    Approval -->|All resolved| ScenarioApproval
+    ScenarioApproval -->|Approved or overridden| Briefing
+    ScenarioApproval -->|Rejected| Rejected[Scenario rejected]
+    subgraph Phase2[Phase 2: reporting]
+      Briefing[Briefing agent] --> Complete[Scenario complete]
+    end
+    LLM[Groq or local Ollama] -.-> Negotiation
+    LLM -.-> Briefing
+    API <--> DB[(PostgreSQL: scenarios, events and decisions)]
+    Complete --> UI
 ```
+
+The policy check is performed inside the negotiator for each conflict, not by a separate graph node. The simulation follows logistics and completes before negotiation. The briefing runs in a separate graph only after a persisted scenario approval or override; pending conflicts block approval. A policy-disagreeing conflict proposal requires an explicit human override and reason. CWC/NWDP is a proposed integration, not a currently connected data source. Prediction is rule-based, not a trained deep-learning model. Groq is optional; Ollama can run locally, with deterministic fallback when an LLM is unavailable.
+
 
 <div align="center">
 
@@ -164,8 +176,8 @@ flowchart TD
 | Predict | `prediction_node` | Deterministic scoring | Backtested against real historical flood outcomes |
 | Allocate | `logistics_node` | Deterministic allocation | Detects conflicts by construction, not LLM judgment |
 | Negotiate | `negotiator_node` | LLM (Groq / Ollama) | Structured 4-turn debate → arbiter decision |
-| Check | `policy_node` | Deterministic rules | Independent priority formula; flags disagreement |
-| Approve | Human, via API/UI | — | Mandatory gate; pipeline pauses until resolved |
+| Check | `evaluate_conflict` (within negotiator) | Deterministic rules | Independent priority formula; flags disagreement |
+| Approve | Human, via API/UI | — | Conflict review plus a final decision on every scenario |
 | Brief | `briefing_node` | LLM (Groq / Ollama) | Plain-language summary for a first responder |
 
 </div>
@@ -266,7 +278,7 @@ is spent and no network is used.
 <details>
 <summary><b>Click to expand</b></summary>
 
-**Prerequisites:** Python 3.11+, Node 18+, Docker (for Postgres), and either a
+**Prerequisites:** Python 3.11+, Node 20.9+, Docker (for Postgres), and either a
 [Groq API key](https://console.groq.com/) (free tier) or local
 [Ollama](https://ollama.com/).
 
@@ -297,6 +309,46 @@ npm run dev                   # :3000
 cd backend && python test_llm.py
 ```
 
+### Windows (PowerShell)
+
+Prerequisites: Docker Desktop running, Python 3.11+, and Node.js 20.9+.
+From the repository checkout (adjust the path if necessary):
+
+```powershell
+cd .\AEGIS-arena-a38cb23b-aegis
+docker compose up -d db
+cd backend
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+Copy-Item .env.example .env
+python -m alembic upgrade head
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell window, from the same project directory:
+
+```powershell
+cd .\frontend
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000`; register the first account (admin). Configure
+`backend/.env` for Groq or a local Ollama model if desired; otherwise the LLM
+calls use the existing deterministic fallback after provider failure. For the
+approval tests, with Postgres running, open a third terminal:
+
+```powershell
+cd .\AEGIS-arena-a38cb23b-aegis\backend
+.\.venv\Scripts\Activate.ps1
+python -m pytest test_scenario_approval.py -q
+```
+
+PowerShell may require `Set-ExecutionPolicy -Scope Process RemoteSigned` before
+activating the virtual environment. The test fixture creates and drops a separate
+`aegis_pytest_*` database using the compose database's `aegis` superuser.
+
 ### Three things that will otherwise cost you an hour
 
 1. **Use `localhost:3000`, not `127.0.0.1:3000`** — they are different origins
@@ -324,8 +376,38 @@ cd backend && python test_llm.py
 | `GET` | `/scenarios/{id}` | Full replay: events, conflicts, negotiation turns, resolutions |
 | `POST` | `/scenarios/{id}/conflicts/{conflict_id}/approve` | Approve a proposed resolution — the approver is the authenticated session (empty body) |
 | `POST` | `/scenarios/{id}/conflicts/{conflict_id}/override` | Override with a human decision + reason — attributed to the authenticated session |
+| `POST` | `/scenarios/{id}/decision` | Approver/admin final decision: `approved`, `rejected`, or `overridden` |
+| `POST` | `/scenarios/{id}/resume` | Approver/admin resumes an approved but unclaimed briefing |
 
 </div>
+
+### Scenario decision contract
+
+Send `POST /scenarios/{id}/decision` as a signed-in approver/admin, for example
+`{"decision":"approved","reason":"Reviewed"}`. Rejection requires a nonblank
+`reason`: `{"decision":"rejected","reason":"Unsafe route"}`. An override
+requires a reason and a list of vehicle counts for existing zones:
+`{"decision":"overridden","reason":"Rebalance","allocations":[{"zone_id":"rv-01","ambulances":1,"water_tankers":2}]}`.
+Unlisted zones retain their current counts. The server rejects unknown or duplicate
+zones, negative quantities, and totals over inventory. It preserves the original
+and revised plans in approval history; shelter and route assignments cannot be
+changed by this endpoint. Conflicts must first be reviewed (a rejection may be
+made at any time while awaiting approval). Duplicate final decisions return 409.
+`GET /scenarios/{id}` includes `approval_history` and the policy results in events.
+
+The rule-based conflict policy is a priority recommendation, not a complete
+safety certification. A conflict proposal that disagrees with a decisive rule
+cannot be approved as-is; an authorized human may explicitly override it with a
+reason. Vehicle-count validation does not validate shelter capacity, route
+feasibility, clinical requirements, or the accuracy of input data. An LLM is
+not an approval authority.
+
+Migration `e7a3b9c2d5f1` adds `scenario_approvals`; existing completed scenarios
+are not retroactively approved. A decision and its audit event are committed in
+one transaction. `briefing_pending` can be resumed after restart with the resume
+endpoint. A process crash after a worker claims `briefing_running` is not yet
+automatically recovered; do not manually reset it while a worker may still run.
+`build_graph()` is retained as a compatibility alias for the analysis graph and does not run briefing.
 
 <br/>
 
@@ -333,7 +415,8 @@ cd backend && python test_llm.py
 
 ```bash
 cd backend
-pytest
+python -m pip install -r requirements-dev.txt
+python -m pytest test_scenario_approval.py -q
 ```
 
 The suite spins up an isolated test database and a dedicated backend process per run — safe to run repeatedly, including in CI.
@@ -391,7 +474,7 @@ Issues and pull requests are welcome. Before submitting a change that affects th
 
 ## 📄 License
 
-MIT
+[MIT](LICENSE)
 
 <br/>
 

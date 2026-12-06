@@ -68,7 +68,7 @@ def test_svg_overlay_content():
     assert "rainfall 250mm/24h" in svg, "scenario footer embedded"
 
 
-async def test_parallel_graph_preserves_both_results():
+async def test_sequential_graph_preserves_both_results():
     import agents.pipeline as pipeline
 
     def build_resolution(conflict: dict) -> dict:
@@ -135,12 +135,14 @@ async def test_parallel_graph_preserves_both_results():
         pipeline.run_debate = original_debate
         pipeline.generate_briefing = original_briefing
 
+    assert seen_nodes.index("logistics") < seen_nodes.index("simulation") < seen_nodes.index("negotiator")
     agents = {e["agent"] for e in events if e["type"] == "agent_result"}
     assert {"prediction", "logistics", "simulation"} <= agents, f"missing results: {agents}"
     assert sum(1 for e in events if e["type"] == "resolution") == len(state.conflicts)
     assert len(state.negotiation_log) == len(state.conflicts)
     assert state.simulation is not None, "state.simulation not set"
-    assert state.status == "complete"
+    assert state.status == "running"
+    assert state.briefing is None
 
     sim_events = [e for e in events if e["agent"] == "simulation"]
     assert len(sim_events) == 1, "exactly one simulation result event"
@@ -179,13 +181,13 @@ async def test_hf_route_returns_data_uri():
         response.content = fake_png
         return response
 
+    original_post = sim.httpx.AsyncClient.post
     sim.httpx.AsyncClient.post = fake_post
     try:
         payload, source, error = await sim.render_simulation(FLOOD, build_prediction(FLOOD))
     finally:
         sim.HF_TOKEN, sim.HF_MODEL, sim.HF_MODE = original
-        import httpx as real_httpx
-        sim.httpx.AsyncClient.post = real_httpx.AsyncClient.post
+        sim.httpx.AsyncClient.post = original_post
 
     assert error is None
     assert payload["image_url"].startswith("data:image/png;base64,")
@@ -195,7 +197,7 @@ async def test_hf_route_returns_data_uri():
 async def main():
     test_risk_color_boundaries()
     test_svg_overlay_content()
-    await test_parallel_graph_preserves_both_results()
+    await test_sequential_graph_preserves_both_results()
 
     print("========== SIMULATION NODE (svg-fallback path) ==========")
     state = ScenarioState(scenario_id="sim-viz", raw_data=FLOOD)

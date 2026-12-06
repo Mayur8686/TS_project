@@ -155,6 +155,9 @@ def test_restart_preserves_full_replay_including_human_decision(restart_harness)
             r = post(base2, f"/scenarios/{scenario_id}/conflicts/{key}/approve", {}, headers=approver2)
             assert r.status_code == 200, r.text
 
+        r = post(base2, f"/scenarios/{scenario_id}/decision", {"decision": "approved"}, headers=approver2)
+        assert r.status_code == 200, r.text
+
         completed = _wait(
             lambda: (
                 lambda r: r if r["scenario"]["status"] == "complete" else None

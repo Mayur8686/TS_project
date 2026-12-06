@@ -1,5 +1,7 @@
 "use client";
 
+import ApprovalDashboard from "./ApprovalDashboard";
+
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useAuth } from "./AuthProvider";
@@ -528,6 +530,7 @@ export default function CommandCenter() {
             <SimulationPanel />
           </div>
         </motion.div>
+        <ApprovalDashboard />
       </div>
     </section>
   );

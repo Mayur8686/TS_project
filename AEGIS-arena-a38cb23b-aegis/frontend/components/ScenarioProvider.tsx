@@ -377,6 +377,10 @@ export function ScenarioProvider({ children }: { children: ReactNode }) {
           applyFinalizedFromEvent(event, "overridden");
         } else if (event.type === "briefing_ready" && event.data) {
           setBriefing(event.data as unknown as Briefing);
+        } else if (event.type === "scenario_rejected") {
+          completedRef.current = true;
+          setPhase("idle");
+          setEntries((prev) => [...prev, { kind: "line", event }]);
         } else if (event.type === "scenario_complete") {
           completedRef.current = true;
           setPhase("briefing");

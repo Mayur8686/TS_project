@@ -115,12 +115,11 @@ def test_self_conflict_is_exact_tie_and_escalates():
     assert policy_agreement({**rec, "winning_side": None}, rec) is True
 
 
-def test_zero_conflicts_completes_through_real_postgres(loop, test_db):
+def test_zero_conflicts_waits_for_approval_through_real_postgres(loop, test_db):
     """Hydrology insufficient -> rain-watch -> logistics skips allocation
-    -> negotiator finds no conflicts -> straight to briefing. Reconfirmed
-    against a real migrated Postgres database."""
+    -> negotiator finds no conflicts -> scenario approval is still required."""
     from db.repo import insert_scenario, replay_scenario
-    from main import _run_debate, event_queues
+    from main import _run_debate, event_queues, approval_timers
     from testutils import unique_sid
 
     sid = unique_sid("zero-conflict")
@@ -147,14 +146,13 @@ def test_zero_conflicts_completes_through_real_postgres(loop, test_db):
 
     assert sid not in event_queues
     assert replay["conflicts"] == []
-    assert replay["scenario"]["status"] == "complete"
+    assert replay["scenario"]["status"] == "awaiting_approval"
     assert replay["scenario"]["prediction"]["flood_probability"] == "insufficient_hydrology_data"
     types = [ev["type"] for ev in replay["events"]]
-    assert "scenario_complete" in types and "briefing_ready" in types
-    assert not any(t == "approval_needed" for t in types)
-    headline = replay["scenario"]["briefing"]["headline"]
-    assert "watch" in headline.lower(), headline
-
-    qtypes = [ev["type"] for ev in queued]
-    assert "scenario_complete" in qtypes
-    assert "briefing_ready" in qtypes
+    assert "scenario_approval_needed" in types
+    assert "scenario_complete" not in types and "briefing_ready" not in types
+    assert replay["scenario"]["briefing"] is None
+    assert "scenario_approval_needed" in [ev["type"] for ev in queued]
+    timer = approval_timers.pop(sid, None)
+    if timer:
+        timer.cancel()
